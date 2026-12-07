@@ -87,3 +87,5 @@ BOM 檔名只要包含 BOM 字樣即可；Item 檔名只要包含 Item 字樣即
 
 目前 summary 版本補充：Gating 改在「建議邏輯」內集中顯示 Top 1～Top 3、庫存金額、TYPE、BOM MODEL、TOP_ASSEMBLY_ITEM、BOM 列、EXTENDED_QT（多列時顯示加總）及 Excess stock QTY ÷ EXTENDED_QT 後向上取整的計算方式，不再在前方重複顯示 Top 與 BOM 對應資訊。summary 只以 BOM B 欄 Model 分類，不回退使用 Item 的複合 Mps Model；多機種共用料與 BOM 未配對料另外列出。摘要頁新增消耗率、建議料號可消耗 USD、所有相關料號原有 Excess USD（加單前）、所有相關料號可消耗 USD、加單後剩餘 Excess USD、庫存數量是否可滿足加單及需額外採購欄位；原有 Excess 金額為消耗率分母，等於可消耗金額加上加單後剩餘金額。需額外採購摘要以「共 N 筆料號／替代料群不足」呈現，實際採購數量以「供料明細」的「需額外採購數量」為準。另新增「消耗建議」與「供料明細」工作表，供料明細逐料號列出現有 Excess USD。每筆建議獨立計算，供料明細以最後一期 Excess stock QTY 為現有可用量，OPO 僅供參考，不納入消耗率。
 補充：summary 的「加單建議」sheet 在 A 欄（Raken／AVTC）後新增「Customer 客戶」欄位，沿用產生 excess_report.xlsx 時已計算的 Customer 值；其餘 summary 工作表維持原版型。
+
+最新 summary 排名規則：Gating 與「庫存金額Top5」先依原始 Excess stockAmount 排名，不因 BOM 或 TYPE 篩選而改變排名。Gating 至少列出前三名；若可計算建議不足兩筆，會繼續往下列出候選，並在同一個 Gating 儲存格說明找不到 BOM／有效 EXTENDED_QT、TYPE 不符合需求或其他不計算原因。成功配對 BOM D 欄 L ASSEMBLY_ITEM 的 3 開頭半成品免 TYPE 篩選，但仍須有有效單台用量；可計算建議最多取兩筆並保留原始排名。

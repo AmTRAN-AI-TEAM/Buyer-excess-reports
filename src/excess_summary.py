@@ -40,7 +40,7 @@ CONSUMPTION_HEADERS = [
     "Excess來源 MODEL",
     "BOM MODEL",
     "TOP_ASSEMBLY_ITEM",
-    "Top排名",
+    "Excess stockAmount排名",
     "觸發料號／替代料群",
     "建議加單台數",
     "建議料號可消耗 USD",
@@ -89,7 +89,7 @@ SHARED_MODEL = "多機種共用料"
 UNMATCHED_BOM_MODEL = "BOM 未配對"
 TOP_FIVE_LIMIT = 5
 SUMMARY_TOP_LIMIT = 2
-GATING_TOP_LIMIT = 3
+GATING_MIN_ENTRIES = 3
 SELECTED_RECOMMENDATIONS_SHEET = "加單建議（選）"
 FULL_RECOMMENDATIONS_SHEET = "加單建議（全）"
 SUMMARY_PROGRESS_LABELS = (
@@ -272,11 +272,11 @@ def write_excess_summary(
 
     if progress_step is not None:
         progress_step(SUMMARY_PROGRESS_LABELS[4])
-    top_five_by_model = _top_five_entries(
+    ranked_entries_by_model = _ranked_entries_by_model(
         source_rows,
         summary_models_by_source_row,
-        eligible_source_rows=set(eligible_bom_matches_by_source_row),
     )
+    top_five_by_model = _top_five_entries(ranked_entries_by_model)
 
     if progress_step is not None:
         progress_step(SUMMARY_PROGRESS_LABELS[5])
@@ -313,13 +313,17 @@ def write_excess_summary(
         _recommendable_entries_by_model,
         suggestions_by_model,
     ) = _recommend_production_orders(
-        top_five_by_model,
+        ranked_entries_by_model,
         source_rows,
-        all_bom_matches_by_source_row,
+        eligible_bom_matches_by_source_row,
         usage_slots,
         item_data,
     )
     suggestions_by_model = _number_suggestions(suggestions_by_model)
+    gating_entries_by_model = _gating_entries_by_model(
+        ranked_entries_by_model,
+        _recommendable_entries_by_model,
+    )
     selected_report_models = _selected_report_models(
         selected_models,
     )
@@ -333,11 +337,13 @@ def write_excess_summary(
         progress_step(SUMMARY_PROGRESS_LABELS[6])
     for summary in summaries:
         suggestions = suggestions_by_model.get(summary.key, ())
-        summary_top_entries = top_five_by_model.get(summary.key, ())[:GATING_TOP_LIMIT]
+        gating_entries = gating_entries_by_model.get(summary.key, ())
         gating = _gating_rich_text(
-            summary_top_entries,
+            gating_entries,
+            all_bom_matches_by_source_row,
             eligible_bom_matches_by_source_row,
             item_data,
+            _recommendable_entries_by_model.get(summary.key, ()),
         )
         summary_values = _summary_values(
             summary.model,
@@ -387,9 +393,11 @@ def write_excess_summary(
         period_label,
         selected_report_models,
         recommendation_headers,
-        top_five_by_model,
+        gating_entries_by_model,
+        all_bom_matches_by_source_row,
         eligible_bom_matches_by_source_row,
         item_data,
+        _recommendable_entries_by_model,
     )
 
     if progress_step is not None:
@@ -514,11 +522,9 @@ def _source_rows_from_excess_report(
         workbook.close()
 
 
-def _top_five_entries(
+def _ranked_entries_by_model(
     source_rows: tuple[ExcessSummarySourceRow, ...],
     summary_models_by_source_row: dict[int, str],
-    *,
-    eligible_source_rows: set[int] | None = None,
 ) -> dict[str, list[_TopFiveEntry]]:
     candidates_by_model: dict[
         str,
@@ -526,8 +532,6 @@ def _top_five_entries(
     ] = {}
     for index, source in enumerate(source_rows):
         source_row = index + 3
-        if eligible_source_rows is not None and source_row not in eligible_source_rows:
-            continue
         if not source.period_metrics:
             continue
         metrics = source.period_metrics[-1]
@@ -543,7 +547,7 @@ def _top_five_entries(
         candidates.sort(key=lambda item: (-item[0], item[1]))
         entries: list[_TopFiveEntry] = []
         for rank, (stock_amount, index, model, source) in enumerate(
-            candidates[:TOP_FIVE_LIMIT],
+            candidates,
             start=1,
         ):
             metrics = source.period_metrics[-1]
@@ -563,6 +567,40 @@ def _top_five_entries(
             )
         entries_by_model[model_key] = entries
     return entries_by_model
+
+
+def _top_five_entries(
+    ranked_entries_by_model: dict[str, list[_TopFiveEntry]],
+) -> dict[str, list[_TopFiveEntry]]:
+    """Return the raw stock-amount top five for the detail worksheet."""
+    return {
+        model_key: entries[:TOP_FIVE_LIMIT]
+        for model_key, entries in ranked_entries_by_model.items()
+    }
+
+
+def _gating_entries_by_model(
+    ranked_entries_by_model: dict[str, list[_TopFiveEntry]],
+    recommendable_entries_by_model: dict[str, tuple[_TopFiveEntry, ...]],
+) -> dict[str, tuple[_TopFiveEntry, ...]]:
+    """Keep raw ranks through the second computable recommendation.
+
+    The first three raw stock-amount ranks are always shown.  When fewer than
+    two entries can be calculated, retain every ranked entry so every skipped
+    candidate has a reason.  Otherwise stop at the second computable entry.
+    """
+    gating_entries: dict[str, tuple[_TopFiveEntry, ...]] = {}
+    for model_key, entries in ranked_entries_by_model.items():
+        selected = recommendable_entries_by_model.get(model_key, ())
+        if len(selected) >= SUMMARY_TOP_LIMIT:
+            last_selected_rank = max(entry.rank for entry in selected)
+            display_count = max(GATING_MIN_ENTRIES, last_selected_rank)
+        else:
+            # Fewer than two computable recommendations exist; retain every
+            # ranked entry so the Gating cell can explain each skipped item.
+            display_count = len(entries)
+        gating_entries[model_key] = tuple(entries[:display_count])
+    return gating_entries
 
 
 def _bom_usage_slots(
@@ -924,9 +962,9 @@ def _bom_matches_by_source_model(
 
 
 def _recommend_production_orders(
-    top_five_by_model: dict[str, list[_TopFiveEntry]],
+    ranked_entries_by_model: dict[str, list[_TopFiveEntry]],
     source_rows: tuple[ExcessSummarySourceRow, ...],
-    bom_matches_by_source_row: dict[int, _BomMatch],
+    eligible_bom_matches_by_source_row: dict[int, _BomMatch],
     usage_slots: tuple[_BomUsageSlot, ...],
     item_data: ItemWorkbookData | None,
 ) -> tuple[
@@ -934,7 +972,7 @@ def _recommend_production_orders(
     dict[str, tuple[_ProductionSuggestion, ...]],
 ]:
     """Select up to two entries per model and calculate each independently."""
-    if not bom_matches_by_source_row:
+    if not eligible_bom_matches_by_source_row:
         return {}, {}
 
     source_by_row = {
@@ -949,7 +987,7 @@ def _recommend_production_orders(
         tuple[str, str, str],
         list[_InventoryAllocation],
     ] = {}
-    for source_row, match in bom_matches_by_source_row.items():
+    for source_row, match in eligible_bom_matches_by_source_row.items():
         source = source_by_row.get(source_row)
         if source is None:
             continue
@@ -964,19 +1002,26 @@ def _recommend_production_orders(
             allocations_by_slot.setdefault(match.slot_key, []).append(allocation)
 
     assignments = {
-        entry.source_row: bom_matches_by_source_row[entry.source_row]
-        for entries in top_five_by_model.values()
+        entry.source_row: eligible_bom_matches_by_source_row[entry.source_row]
+        for entries in ranked_entries_by_model.values()
         for entry in entries
-        if entry.source_row in bom_matches_by_source_row
+        if entry.source_row in eligible_bom_matches_by_source_row
     }
 
     recommendable_entries_by_model: dict[str, tuple[_TopFiveEntry, ...]] = {}
-    for model, entries in top_five_by_model.items():
+    for model, entries in ranked_entries_by_model.items():
         recommendable_list: list[_TopFiveEntry] = []
         selected_assemblies: set[str] = set()
         for entry in entries:
             match = assignments.get(entry.source_row)
             if match is None:
+                continue
+            if entry.stock_qty <= 0 or match.usage_qty <= 0:
+                continue
+            quantity = floor(entry.stock_qty / match.usage_qty)
+            if quantity <= 0:
+                # Continue down the raw stock-amount ranking until a complete
+                # finished-good unit can actually be calculated.
                 continue
             entry_parts = {_part_key(part) for part in entry.source.parts}
             if any(part in selected_assemblies for part in entry_parts):
@@ -997,14 +1042,7 @@ def _recommend_production_orders(
         for entry in entries
     ):
         match = assignments[entry.source_row]
-        if entry.stock_qty <= 0 or match.usage_qty <= 0:
-            continue
-
         quantity = floor(entry.stock_qty / match.usage_qty)
-        if quantity <= 0:
-            # Only recommend complete finished-good units. Do not add one
-            # extra unit merely to consume a fractional remainder.
-            continue
         if match.match_kind == "semi" and match.assembly_key is not None:
             scenario_slots = tuple(
                 slot
@@ -1093,12 +1131,7 @@ def _recommend_production_orders(
                 sorted(
                     suggestions,
                     key=lambda suggestion: (
-                        -(
-                            suggestion.trigger_consumed_amount
-                            if suggestion.trigger_consumed_amount is not None
-                            else -1
-                        ),
-                        suggestion.quantity,
+                        suggestion.source_rank,
                         suggestion.target_model.casefold(),
                         suggestion.calculation_top_assembly.casefold(),
                     ),
@@ -1797,7 +1830,8 @@ def _write_consumption_sheet(
                     suggestion.supply_status,
                     _suggestion_shortage_text(suggestion),
                     (
-                        f"Top {suggestion.source_rank} 料號庫存 ÷ BOM 每台用量，"
+                        f"Excess stockAmount 排名 {suggestion.source_rank} 料號庫存 ÷ "
+                        "BOM 每台用量，"
                         f"{_quantity_result_text(suggestion.raw_quantity, suggestion.quantity)}；"
                         "消耗率 = 所有相關料號可消耗 USD ÷ "
                         "所有相關料號原有 Excess USD（加單前）；"
@@ -1867,13 +1901,15 @@ def _write_recommendations_sheet(
     period_label: str,
     selected_models: tuple[str, ...] | None,
     headers: list[str],
-    top_five_by_model: dict[str, list[_TopFiveEntry]],
-    bom_matches_by_source_row: dict[int, _BomMatch],
+    gating_entries_by_model: dict[str, tuple[_TopFiveEntry, ...]],
+    all_bom_matches_by_source_row: dict[int, _BomMatch],
+    eligible_bom_matches_by_source_row: dict[int, _BomMatch],
     item_data: ItemWorkbookData | None,
+    recommendable_entries_by_model: dict[str, tuple[_TopFiveEntry, ...]],
 ) -> None:
     worksheet["A1"] = (
         f"選取區間：{period_label}；依 Excess 來源 MODEL 篩選，"
-        "Gating 列 Top 1～Top 3 庫存及 BOM MODEL 對應料號"
+        "Gating 依原始 Excess stockAmount 排名列出 BOM／TYPE 判定"
     )
     for column, header in enumerate(headers, start=1):
         worksheet.cell(3, column, header)
@@ -1891,11 +1927,13 @@ def _write_recommendations_sheet(
         displayed_summaries.append(summary)
         displayed_source_models.add(summary.key.casefold())
         suggestions = suggestions_by_source_model.get(summary.key, ())
-        top_entries = tuple(top_five_by_model.get(summary.key, ())[:GATING_TOP_LIMIT])
+        gating_entries = gating_entries_by_model.get(summary.key, ())
         gating = _gating_rich_text(
-            top_entries,
-            bom_matches_by_source_row,
+            gating_entries,
+            all_bom_matches_by_source_row,
+            eligible_bom_matches_by_source_row,
             item_data,
+            recommendable_entries_by_model.get(summary.key, ()),
         )
         worksheet.append(
             _recommendation_values(
@@ -1943,26 +1981,51 @@ def _write_recommendations_sheet(
 
 
 def _gating_rich_text(
-    top_entries: tuple[_TopFiveEntry, ...],
-    bom_matches_by_source_row: dict[int, _BomMatch],
+    entries: tuple[_TopFiveEntry, ...],
+    all_bom_matches_by_source_row: dict[int, _BomMatch],
+    eligible_bom_matches_by_source_row: dict[int, _BomMatch],
     item_data: ItemWorkbookData | None,
+    recommendable_entries: tuple[_TopFiveEntry, ...] = (),
 ) -> CellRichText | None:
-    if not top_entries:
+    if not entries:
         return None
 
+    selected_source_rows = {entry.source_row for entry in recommendable_entries}
+    selected_semi_parts = {
+        all_bom_matches_by_source_row[entry.source_row].matched_part.casefold()
+        for entry in recommendable_entries
+        if entry.source_row in all_bom_matches_by_source_row
+        and all_bom_matches_by_source_row[entry.source_row].match_kind == "semi"
+    }
     rich_text = CellRichText()
     _append_rich_text(rich_text, "建議邏輯")
-    for index, entry in enumerate(top_entries):
+    for index, entry in enumerate(entries):
         _append_rich_text(rich_text, "\n\n" if index else "\n")
         part_text = entry.source.parts[0] if entry.source.parts else ""
-        match = bom_matches_by_source_row.get(entry.source_row)
+        match = all_bom_matches_by_source_row.get(entry.source_row)
+        eligible_match = eligible_bom_matches_by_source_row.get(entry.source_row)
         _append_rich_text(
             rich_text,
-            f"Top {entry.rank} 料號：{part_text} USD {entry.stock_amount:,}\n",
+            f"Excess stockAmount 排名 {entry.rank} 料號："
+            f"{part_text} USD {entry.stock_amount:,}\n",
         )
         if match is None:
-            _append_rich_text(rich_text, "未找到可辨識的 BOM MODEL")
+            if _is_semifinished_source(entry.source):
+                _append_rich_text(
+                    rich_text,
+                    "找不到 BOM D 欄 L ASSEMBLY_ITEM 或有效單台用量；"
+                    "缺少單台用量，因此不計算建議加單",
+                    red=True,
+                )
+            else:
+                _append_rich_text(
+                    rich_text,
+                    "找不到 BOM H 欄 COMPONENT_ITEM 或有效 EXTENDED_QT；"
+                    "缺少單台用量，因此不計算建議加單",
+                    red=True,
+                )
             continue
+
         item_type = (
             item_data.item_type_for(match.matched_part)
             if item_data is not None
@@ -1973,8 +2036,12 @@ def _gating_rich_text(
                 rich_text,
                 f"TYPE：{item_type or '空白'}（半成品免 TYPE 篩選）\n",
             )
-        elif item_type:
-            _append_rich_text(rich_text, f"TYPE：{item_type}\n")
+        else:
+            _append_rich_text(
+                rich_text,
+                f"TYPE：{item_type or '缺少'}\n",
+            )
+
         if match.match_kind == "semi":
             _append_rich_text(
                 rich_text,
@@ -1995,9 +2062,12 @@ def _gating_rich_text(
             f"對應 TOP_ASSEMBLY_ITEM：{match.calculation_top_assembly}\n",
         )
         if match.match_kind == "semi":
+            bom_row = match.assembly_row or (
+                match.bom_rows[0][0] if match.bom_rows else "未提供"
+            )
             _append_rich_text(
                 rich_text,
-                f"對應 BOM 列：第{match.assembly_row or match.bom_rows[0][0]}列 "
+                f"對應 BOM 列：第{bom_row}列 "
                 f"（D欄 L ASSEMBLY_ITEM {match.matched_part}）\n",
             )
             _append_rich_text(
@@ -2019,6 +2089,22 @@ def _gating_rich_text(
                 rich_text,
                 f"EXTENDED_QT 使用量：{_format_bom_usage(match.bom_rows, match.usage_qty)}\n",
             )
+
+        if eligible_match is None:
+            _append_rich_text(
+                rich_text,
+                "TYPE 不符合需求，因此不計算建議加單",
+                red=True,
+            )
+            continue
+        if match.usage_qty <= 0:
+            _append_rich_text(
+                rich_text,
+                "缺少有效單台用量，因此不計算建議加單",
+                red=True,
+            )
+            continue
+
         raw_quantity = entry.stock_qty / match.usage_qty
         usage_label = (
             "半成品每台用量"
@@ -2031,6 +2117,38 @@ def _gating_rich_text(
             f"{_format_number(entry.stock_qty)} ÷ {usage_label} "
             f"{_format_number(match.usage_qty)} = "
             f"{_quantity_result_text(raw_quantity, floor(raw_quantity))}",
+        )
+        if entry.stock_qty <= 0 or floor(raw_quantity) <= 0:
+            _append_rich_text(
+                rich_text,
+                "；Excess stock QTY 不足以形成完整台數，因此不計算建議加單",
+                red=True,
+            )
+        elif entry.source_row in selected_source_rows:
+            _append_rich_text(
+                rich_text,
+                "；已列入建議加單計算",
+            )
+        elif (
+            match.match_kind == "semi"
+            and match.matched_part.casefold() in selected_semi_parts
+        ):
+            _append_rich_text(
+                rich_text,
+                "；與已列入建議的半成品情境重複，不重複計算",
+            )
+        else:
+            _append_rich_text(
+                rich_text,
+                "；可計算，但本次已取得兩筆建議，不再列入建議加單",
+            )
+
+    if len(recommendable_entries) < SUMMARY_TOP_LIMIT:
+        _append_rich_text(
+            rich_text,
+            "\n\n"
+            f"可計算建議共 {len(recommendable_entries)} 筆，"
+            f"未達至少 {SUMMARY_TOP_LIMIT} 筆；已檢查目前可用排名。",
         )
     return rich_text
 
@@ -2108,7 +2226,10 @@ def _format_number(value: float) -> str:
 
 
 def _suggestion_order_text(suggestion: _ProductionSuggestion) -> str:
-    return f"建議對BOM MODEL {suggestion.target_model} 加單{suggestion.quantity}台"
+    return (
+        f"Excess stockAmount 排名 {suggestion.source_rank}｜"
+        f"建議對BOM MODEL {suggestion.target_model} 加單{suggestion.quantity}台"
+    )
 
 
 def _part_key(value: str) -> str:

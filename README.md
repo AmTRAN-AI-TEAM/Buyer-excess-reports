@@ -38,7 +38,7 @@ python3 generate_buyer_excess_report.py
 
 首頁使用 `assets/app_background.png` 的木紋背景，配合較大的內容區、文字與按鈕；視窗會依螢幕空間等比縮放，最大寬度為 1440px。按 Start、選擇 AVTC 或 RAKEN 後，會先檢查對應 `input/<工廠>/` 內的來源檔案並產出 Excess 報表；完成後才會讀取本次 `excess_report.xlsx` 的 `MODEL` 欄，供使用者選擇要列入加單建議的機種。
 
-MODEL 選擇頁支援搜尋、個別勾選及全選。按「確認選取」會產生 summary；第一張「加單建議（選）」沿用摘要頁的欄位與版型，依所選的 Excess 來源 MODEL 篩選摘要列。RAKEN 與 AVTC 的 Gating 都在「建議邏輯」中集中顯示每個 MODEL 依呆滯金額排序的 Top 1～Top 3、USD、TYPE、BOM MODEL、BOM 列、`EXTENDED_QT` 及計算方式，不再重複顯示前置 Top 資訊。Gating 不再放入加單建議文字；`Raken建议加单` 與 `AVTC建议加单` 欄則以「建議對BOM MODEL <MODEL>加單<數量>台」格式輸出完整建議。RAKEN 的 H、I 欄標題以 `Raken` 開頭；AVTC 維持 `AVTC` 標題。完整摘要頁統一名為 `加單建議（全）`；兩張摘要頁的完整 Gating 與 `庫存金額Top5` 均保留。Summary 工作表順序為 `加單建議（選）`、`加單建議（全）`、`供料明細`、`消耗建議`、`庫存金額Top5`。按「略過，不產出summary」時，本次不寫入 `excess_summary.xlsx`，其他報表照常產生；若輸出資料夾已有舊版 summary，程式會保留該檔、不會自動刪除。終端機互動模式也會提供 MODEL 搜尋與選取；非互動執行預設全選。
+MODEL 選擇頁支援搜尋、個別勾選及全選。按「確認選取」會產生 summary；第一張「加單建議（選）」沿用摘要頁的欄位與版型，依所選的 Excess 來源 MODEL 篩選摘要列。RAKEN 與 AVTC 的 Gating 都在「建議邏輯」中依每個 MODEL 的原始 `Excess stockAmount` 排名列出至少前 3 名；若可計算建議不足兩筆，會依原始排名繼續往下遞補，並保留每個經過項目的原始排名。找不到 BOM／`EXTENDED_QT` 或 TYPE 不符合時，仍列在 Gating 並說明原因，但不計算建議加單；成功配對的 `3` 開頭半成品免 TYPE 篩選，仍必須有 BOM 單台用量。Gating 同時顯示 USD、TYPE、BOM MODEL、BOM 列、`EXTENDED_QT` 及計算方式；`Raken建议加单` 與 `AVTC建议加单` 欄則只輸出可計算的建議，建議文字保留原始 `Excess stockAmount` 排名。RAKEN 的 H、I 欄標題以 `Raken` 開頭；AVTC 維持 `AVTC` 標題。完整摘要頁統一名為 `加單建議（全）`；兩張摘要頁的完整 Gating 與 `庫存金額Top5` 均保留。Summary 工作表順序為 `加單建議（選）`、`加單建議（全）`、`供料明細`、`消耗建議`、`庫存金額Top5`。按「略過，不產出summary」時，本次不寫入 `excess_summary.xlsx`，其他報表照常產生；若輸出資料夾已有舊版 summary，程式會保留該檔、不會自動刪除。終端機互動模式也會提供 MODEL 搜尋與選取；非互動執行預設全選。
 
 檔案確認畫面逐項顯示實心狀態圖示、實際檔名及缺漏或錯誤提示：綠色圓圈內白色勾號代表找到來源，紅色圓圈內白色叉號代表缺少必要來源或有錯誤，橘黃色圓圈內白色驚嘆號代表未提供選填的上一版。圖示由程式繪製，外觀不依賴 emoji 字型。右上角只顯示 `input/AVTC/` 或 `input/RAKEN/`。
 
@@ -198,3 +198,5 @@ Excess summary 的最新顯示規則：RAKEN 與 AVTC 的 Gating 改在「建議
 若候選料號以 `3` 開頭，Summary 會將其視為半成品，改以 BOM D 欄 `L ASSEMBLY_ITEM` 配對，而不是以 H 欄 `COMPONENT_ITEM` 配對；只要成功配對到 D 欄，即使 Item TYPE 空白或不在一般 TYPE 名單內，也可進入後續篩選。未配對到 D 欄的料號仍不會因為以 `3` 開頭而放行。供料計算會先扣除該半成品的 Excess 庫存；半成品不足時，才依 BOM 階層展開下階 H 欄物料，逐項扣除下階 Excess，剩餘需求列為須額外採購。`供料明細` 會以「半成品」、「下階半成品」或「下階物料」標示供料角色，並避免同一庫存列被重複消耗。
 
 `加單建議（選）` sheet 的 A 欄後新增 `Customer 客戶` 欄位，RAKEN 的 `加單建議（全）` 也在 A 欄後顯示相同的 Customer 資訊；Summary 會在 Excess report 寫入後，直接讀取該報表的 `MODEL` 與 `Customer` 欄位。Customer 值會移除 `/` 後的 `#N`、`#A`、`#N/A`、`N/A` 等無效片段，例如 `ASUS/#N/#A` 顯示為 `ASUS`。
+
+最新排名規則：Gating 與 `庫存金額Top5` 先依原始 `Excess stockAmount` 排名，不因 BOM 或 TYPE 篩選而改變排名。Gating 至少列出前三名；若可計算建議不足兩筆，會繼續往下列出候選並在同一儲存格說明「找不到 BOM／有效 `EXTENDED_QT`」、「TYPE 不符合需求」或其他不計算原因。成功配對 BOM D 欄 `L ASSEMBLY_ITEM` 的 `3` 開頭半成品免 TYPE 篩選，但仍須有有效單台用量。
