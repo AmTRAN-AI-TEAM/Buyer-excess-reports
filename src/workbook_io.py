@@ -588,22 +588,30 @@ def _load_price_sheets_with_fallback(
     workbook_path: Path,
     price_headers: tuple[str, ...],
 ) -> tuple[PriceSheetData, ...]:
-    """Keep Price and the first other tab separate, in lookup order."""
+    """Keep Price and named Price RKN tabs separate, in lookup order."""
     primary_sheet = _find_sheet_or_none(workbook.sheetnames, "Price")
-    fallback_sheet = next(
-        (name for name in workbook.sheetnames if name != primary_sheet),
-        None,
+    fallback_sheets = [
+        name
+        for name in workbook.sheetnames
+        if name != primary_sheet and "price rkn" in name.casefold()
+    ]
+    selected_sheets = (
+        ([primary_sheet] if primary_sheet is not None else []) + fallback_sheets
     )
     sheets: list[PriceSheetData] = []
-    for sheet_name in (primary_sheet, fallback_sheet):
-        if sheet_name is None:
-            continue
+    for sheet_name in selected_sheets:
+        # Price RKN fallback tabs are specifically keyed by their USD column.
+        # The primary Price tab retains support for the existing pivot layout.
+        sheet_price_headers = (
+            ("平均值项:US Unit Cost", *price_headers)
+            if sheet_name == primary_sheet
+            else price_headers
+        )
         with file_context(workbook_path, "讀取 Price 資料", sheet_name):
             sheet_prices = _load_prices(
                 workbook[sheet_name],
-                ("平均值项:US Unit Cost", *price_headers),
+                sheet_price_headers,
                 part_headers=("行标签", *PART_NO_HEADERS),
-                require_headers=True,
                 finite_only=True,
             )
         sheets.append(PriceSheetData(sheet_name, sheet_prices))
